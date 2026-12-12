@@ -1,58 +1,58 @@
 # 📊 Proxy Processing Statistics
 
 ## 📈 Pipeline Overview
-- **Total Incoming Configs:** 2122949
-- **Failed Parsing (Invalid/Corrupted):** 1911603 *(See `Logs/parse_errors.txt`)*
-- **Successfully Tested by Xray:** 211346
-- **Dead Nodes (Timeout/0ms):** 209701
-- **Working Nodes (Ping > 0):** 1645
-- **Iran In-Country Double-Verified Nodes:** 125
+- **Total Incoming Configs:** 2117347
+- **Failed Parsing (Invalid/Corrupted):** 1904610 *(See `Logs/parse_errors.txt`)*
+- **Successfully Tested by Xray:** 212737
+- **Dead Nodes (Timeout/0ms):** 210714
+- **Working Nodes (Ping > 0):** 2023
+- **Iran In-Country Double-Verified Nodes:** 0
 
 ## 🗑️ Filtering & Deduplication
-- **Duplicates Removed (Same IP/Port/ID):** 413
-- **UUID Spam Removed (Over 5 instances):** 527
-- **Final Unique & Safe Working Nodes:** 1153
+- **Duplicates Removed (Same IP/Port/ID):** 427
+- **UUID Spam Removed (Over 5 instances):** 535
+- **Final Unique & Safe Working Nodes:** 1495
 
 ## 📁 Output Lists Sizes
-- 💎 **Eternity:** 158 configs
-- 🌍 **Diversity:** 109 configs
-- 🛡️ **Resilience (Domain-Fronted):** 127 configs
-- 📦 **Full:** 1153 configs
+- 💎 **Eternity:** 165 configs
+- 🌍 **Diversity:** 106 configs
+- 🛡️ **Resilience (Domain-Fronted):** 200 configs
+- 📦 **Full:** 1495 configs
 
 ---
 
 ## 📡 Protocol Distribution (Full List)
 | Protocol | Count |
 |----------|-------|
-| **VLESS** | 648 |
-| **VMess** | 150 |
-| **Trojan** | 13 |
-| **Shadowsocks** | 342 |
+| **VLESS** | 941 |
+| **VMess** | 161 |
+| **Trojan** | 26 |
+| **Shadowsocks** | 367 |
 
 ## 🚀 Speed Performance (Full List)
 | Speed Bracket | Count |
 |---------------|-------|
-| ⚡ Ultra Fast (>5 MB/s) | 130 |
-| 🚀 Fast (1-5 MB/s) | 499 |
-| 🐢 Slow (<1 MB/s) | 524 |
+| ⚡ Ultra Fast (>5 MB/s) | 140 |
+| 🚀 Fast (1-5 MB/s) | 672 |
+| 🐢 Slow (<1 MB/s) | 683 |
 
 ---
 
 ## 🌍 Geographic Distribution (Top 15)
 | Country | Count |
 |---------|-------|
-| 🇺🇸 USA | 224 |
-| 🏁 Relay | 129 |
-| 🇯🇵 Japan | 128 |
-| 🇩🇪 Germany | 121 |
-| 🇳🇱 Netherlands | 103 |
-| 🇬🇧 UK | 94 |
-| 🇫🇷 France | 49 |
-| 🇸🇬 Singapore | 36 |
-| 🇵🇱 Poland | 26 |
-| 🇫🇮 Finland | 24 |
-| 🇨🇭 Switzerland | 20 |
-| 🇸🇪 Sweden | 19 |
-| 🇨🇦 Canada | 17 |
-| 🇮🇹 Italy | 16 |
-| 🇸🇨 Seychelles | 16 |
+| 🏁 Relay | 349 |
+| 🇺🇸 USA | 276 |
+| 🇩🇪 Germany | 129 |
+| 🇯🇵 Japan | 120 |
+| 🇳🇱 Netherlands | 108 |
+| 🇬🇧 UK | 95 |
+| 🇸🇬 Singapore | 59 |
+| 🇫🇷 France | 45 |
+| 🇵🇱 Poland | 31 |
+| 🇨🇭 Switzerland | 29 |
+| 🇸🇨 Seychelles | 25 |
+| 🇫🇮 Finland | 21 |
+| 🇨🇦 Canada | 20 |
+| 🇸🇪 Sweden | 20 |
+| 🇹🇷 Turkey | 17 |
