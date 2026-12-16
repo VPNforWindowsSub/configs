@@ -410,4 +410,4 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh workflow run tester.yml --ref master -f trigger_bot="${{ inputs.trigger_bot }}" -f collector_run_id="${{ github.run_id }}"
+          gh workflow run tester.yml --repo "${{ github.repository }}" --ref master -f trigger_bot="${{ inputs.trigger_bot }}" -f collector_run_id="${{ github.run_id }}"
