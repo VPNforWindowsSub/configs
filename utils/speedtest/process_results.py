@@ -530,7 +530,8 @@ def process_and_save_results():
         sample_lines = []
         with open(parse_err_file, 'r', encoding='utf-8') as f:
             for line in f:
-                if line.strip():
+                s = line.strip()
+                if s.startswith('['):
                     parse_error_count += 1
                     if len(sample_lines) < 500:
                         sample_lines.append(line)
@@ -1033,13 +1034,13 @@ def process_and_save_results():
     reality_c = 0
     c_counts = {}
 
-    def add_to_eternity(n, ignore_country_limit=False):
+    def add_to_eternity(n, ignore_country_limit=False, ignore_reality_limit=False):
         nonlocal reality_c
         link = n.get('link', '')
         if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link) or is_ipv6_literal(link):
             return False
         is_reality = is_vless_reality(link)
-        if is_reality and reality_c >= REALITY_MAX_SIZE:
+        if is_reality and not ignore_reality_limit and reality_c >= REALITY_MAX_SIZE:
             return False
         sig = get_proxy_signature(link)
         if sig and sig in selected_sigs:
@@ -1103,6 +1104,13 @@ def process_and_save_results():
                 break
             if n['link'] not in selected:
                 add_to_eternity(n)
+
+    if len(eternity_nodes) < ETERNITY_LIST_SIZE:
+        for n in eternity_candidates:
+            if len(eternity_nodes) >= ETERNITY_LIST_SIZE:
+                break
+            if n['link'] not in selected:
+                add_to_eternity(n, ignore_country_limit=True, ignore_reality_limit=True)
 
     eternity_links = []
     for p in eternity_nodes:

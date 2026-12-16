@@ -131,7 +131,9 @@ jobs:
               with open(f"chunk_{start_idx}_debug.log", "a", encoding="utf-8") as f: f.write(msg + "\n")
 
           def elog(link, err):
-              with open(f"chunk_{start_idx}_errors.log", "a", encoding="utf-8") as f: f.write(f"[{err}] {link}\n")
+              clean_err = re.sub(r'\s+', ' ', str(err)).strip()[:300]
+              clean_lnk = re.sub(r'\s+', ' ', str(link)).strip()[:500]
+              with open(f"chunk_{start_idx}_errors.log", "a", encoding="utf-8") as f: f.write(f"[{clean_err}] {clean_lnk}\n")
 
           def clog(msg):
               with open(f"chunk_{start_idx}_crashes.log", "a", encoding="utf-8") as f: f.write(msg + "\n")
@@ -688,8 +690,8 @@ jobs:
               return config, server, name
 
           SPEED_TEST_URLS = [
-              "https://proof.ovh.net/files/1Mb.dat",
-              "https://cachefly.cachefly.net/1mb.test",
+              "https://cachefly.cachefly.net/10mb.test",
+              "https://proof.ovh.net/files/10Mb.dat",
           ]
 
           def test_node(port):
@@ -702,15 +704,15 @@ jobs:
                       delay = max(1, int((time.time() - start) * 1000))
                       for dl_url in SPEED_TEST_URLS:
                           try:
-                              start_speed = time.time()
-                              with requests.get(dl_url, proxies=proxies, timeout=(5, 8), stream=True) as r:
+                              with requests.get(dl_url, proxies=proxies, timeout=(5, 6), stream=True) as r:
                                   if r.status_code == 200:
+                                      start_speed = time.time()
                                       bytes_received = 0
-                                      for chunk in r.iter_content(16384):
+                                      for chunk in r.iter_content(32768):
                                           bytes_received += len(chunk)
-                                          if time.time() - start_speed > 6: break
-                                      duration = time.time() - start_speed
-                                      if duration > 0 and bytes_received >= 65536:
+                                          if time.time() - start_speed >= 3.5: break
+                                      duration = max(0.05, time.time() - start_speed)
+                                      if bytes_received >= 65536:
                                           speed = int(bytes_received / duration)
                                           break
                           except Exception:
