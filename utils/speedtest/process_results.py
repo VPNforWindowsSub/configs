@@ -17,6 +17,7 @@ from collections import Counter
 
 # --- Configuration ---
 ENABLE_LOCAL_IRAN_PROBE = True
+MIN_WORKING_SPEED_BPS = 150_000  # Require >= ~150 KB/s real download on non-CF endpoint (rejects ping-only/stalling nodes)
 META_FILE = 'meta.json'
 GEOIP_DB = 'utils/GeoLite2-Country.mmdb'
 BLOCKED_COUNTRIES = ['IR', 'IL', 'BH', 'RU', 'IQ']
@@ -199,216 +200,11 @@ RESILIENCE_THEMES=["🌐 Grid","🏹 Barton","👻 Roach","🌙 Twilight","⚡ Z
 
 CF_PORTS = [443, 2053, 2083, 2087, 2096, 8443]
 
-def get_patterniha_commit_time():
-    headers = {"Accept": "application/vnd.github.v3+json", "User-Agent": "ProxyTester"}
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        import requests
-        for path_target in ["configs_base64.txt", "configs.txt"]:
-            url = f"https://api.github.com/repos/patterniha/Free-Configs/commits?path={path_target}&page=1&per_page=1"
-            resp = requests.get(url, headers=headers, timeout=10)
-            if resp.status_code in (401, 403):
-                resp = requests.get(url, headers={"Accept": "application/vnd.github.v3+json", "User-Agent": "ProxyTester"}, timeout=10)
-            if resp.status_code == 200:
-                data = resp.json()
-                if isinstance(data, list) and data:
-                    commit_info = data[0].get("commit", {})
-                    date_str = (commit_info.get("committer") or {}).get("date") or (commit_info.get("author") or {}).get("date")
-                    if date_str:
-                        return datetime.datetime.fromisoformat(date_str.replace("Z", "+00:00"))
-    except Exception:
-        pass
-    return None
-
-def get_patterniha_raw_links():
-    links = []
-    try:
-        import requests
-        url = f'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs_base64.txt?t={int(time.time())}'
-        resp = requests.get(url, timeout=10)
-        if resp.status_code == 200:
-            raw_text = resp.text.strip()
-            try:
-                raw_text += '=' * (-len(raw_text) % 4)
-                decoded = base64.b64decode(raw_text.replace('-', '+').replace('_', '/')).decode('utf-8', errors='ignore')
-                lines = decoded.splitlines()
-            except Exception:
-                lines = raw_text.splitlines()
-            links = [l.strip() for l in lines if l.strip() and l.startswith(('vless://', 'trojan://'))]
-    except Exception:
-        pass
-    if not links:
-        try:
-            import requests
-            resp = requests.get(f'https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt?t={int(time.time())}', timeout=10)
-            if resp.status_code == 200:
-                links = [l.strip() for l in resp.text.splitlines() if l.strip() and l.startswith(('vless://', 'trojan://'))]
-        except Exception:
-            pass
-    if not links:
-        url_target = 'patterniha/Free-Configs'
-        sub_list_file = './sub/sub_list.txt'
-        if os.path.exists(sub_list_file):
-            try:
-                with open(sub_list_file, 'r', encoding='utf-8') as f:
-                    lines = [l.strip() for l in f if l.strip()]
-                for idx, line in enumerate(lines, 1):
-                    if url_target in line:
-                        list_file = f'./sub/list/{idx:02d}.txt'
-                        if os.path.exists(list_file):
-                            with open(list_file, 'r', encoding='utf-8') as lf:
-                                links = [l.strip() for l in lf if l.strip() and l.startswith(('vless://', 'trojan://'))]
-            except Exception:
-                pass
-    return links
-
-def is_patterniha_build_running():
-    headers = {"Accept": "application/vnd.github.v3+json", "User-Agent": "ProxyTester"}
-    token = os.environ.get("GITHUB_TOKEN")
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        import requests
-        url = "https://api.github.com/repos/patterniha/Free-Configs/actions/workflows/build.yml/runs?per_page=5"
-        resp = requests.get(url, headers=headers, timeout=10)
-        if resp.status_code in (401, 403):
-            resp = requests.get(url, headers={"Accept": "application/vnd.github.v3+json", "User-Agent": "ProxyTester"}, timeout=10)
-        if resp.status_code == 200:
-            now_utc = datetime.datetime.now(datetime.timezone.utc)
-            for run in resp.json().get("workflow_runs", []):
-                created_at_str = run.get("run_started_at") or run.get("created_at")
-                if created_at_str:
-                    try:
-                        run_dt = datetime.datetime.fromisoformat(created_at_str.replace("Z", "+00:00"))
-                        if (now_utc - run_dt).total_seconds() > 3 * 3600:
-                            continue
-                    except Exception:
-                        pass
-                status = str(run.get("status", "")).lower()
-                conclusion = run.get("conclusion")
-                if status in ["in_progress", "queued", "waiting", "pending", "requested"] or (status and status != "completed" and conclusion is None):
-                    return True
-    except Exception:
-        pass
-    return False
-
-def sync_patterniha_if_needed():
-    commit_dt = get_patterniha_commit_time()
-    if not commit_dt:
-        return
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
-    age_hours = (now_utc - commit_dt).total_seconds() / 3600.0
-    if age_hours > 20.0:
-        if not is_patterniha_build_running():
-            print(f"Patterniha configs updated {age_hours:.1f}h ago (>20h), but build.yml is not running. Skipping wait and proceeding.", flush=True)
-            return
-        print(f"Patterniha configs updated {age_hours:.1f}h ago (>20h) and build.yml is currently running. Waiting up to 45m for fresh release...", flush=True)
-        deadline = time.time() + (45 * 60)
-        while time.time() < deadline:
-            time.sleep(60)
-            new_dt = get_patterniha_commit_time()
-            if new_dt and (new_dt > commit_dt or (datetime.datetime.now(datetime.timezone.utc) - new_dt).total_seconds() / 3600.0 < 2.0):
-                print("Fresh Patterniha release detected! Proceeding.", flush=True)
-                break
-            if not is_patterniha_build_running():
-                time.sleep(5)
-                new_dt = get_patterniha_commit_time()
-                if new_dt and (new_dt > commit_dt or (datetime.datetime.now(datetime.timezone.utc) - new_dt).total_seconds() / 3600.0 < 2.0):
-                    print("Fresh Patterniha release detected! Proceeding.", flush=True)
-                else:
-                    print("Patterniha build.yml has finished. Proceeding with available version.", flush=True)
-                break
-        else:
-            print("45m wait limit reached without new release. Proceeding with current version.", flush=True)
-            
-sync_patterniha_if_needed()
-
-DEFAULT_FINALMASK_SETTINGS = {
-    "tcp": [
-        {"type": "fragment", "settings": {"packets": "tlshello", "lengths": ["0", "104", "1"], "delays": ["0"], "maxSplit": "0"}},
-        {"type": "fragment", "settings": {"packets": "1-1", "lengths": ["114", "1"], "delays": ["1"], "maxSplit": "11"}}
-    ]
-}
-
-def get_dynamic_patterniha_settings():
-    clean_ip, clean_fm = None, None
-    try:
-        import requests
-        text = ""
-        url_b64 = f'https://raw.githubusercontent.com/patterniha/Free-Configs/refs/heads/main/configs_base64.txt?t={int(time.time())}'
-        resp = requests.get(url_b64, timeout=10)
-        if resp.status_code == 200:
-            raw_text = resp.text.strip()
-            try:
-                raw_text += '=' * (-len(raw_text) % 4)
-                text = base64.b64decode(raw_text.replace('-', '+').replace('_', '/')).decode('utf-8', errors='ignore')
-            except Exception:
-                text = raw_text
-        if not text:
-            resp = requests.get(f'https://raw.githubusercontent.com/patterniha/Free-Configs/main/configs.txt?t={int(time.time())}', timeout=10)
-            if resp.status_code == 200:
-                text = resp.text
-        if text:
-            for l in text.splitlines():
-                if not clean_ip:
-                    m_ip = re.search(r'@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):', l)
-                    if m_ip:
-                        clean_ip = m_ip.group(1)
-                if not clean_fm:
-                    m_fm = re.search(r'[?&]fm=([^&#]+)', l)
-                    if m_fm:
-                        try:
-                            parsed_fm = json.loads(urllib.parse.unquote(m_fm.group(1)))
-                            if isinstance(parsed_fm, dict) and "tcp" in parsed_fm:
-                                clean_fm = parsed_fm
-                        except Exception:
-                            pass
-                if clean_ip and clean_fm:
-                    break
-    except Exception:
-        pass
-
-    if not clean_ip or not clean_fm:
-        url_target = 'patterniha/Free-Configs'
-        sub_list_file = './sub/sub_list.txt'
-        if os.path.exists(sub_list_file):
-            try:
-                with open(sub_list_file, 'r', encoding='utf-8') as f:
-                    lines = [l.strip() for l in f if l.strip()]
-                for idx, line in enumerate(lines, 1):
-                    if url_target in line:
-                        list_file = f'./sub/list/{idx:02d}.txt'
-                        if os.path.exists(list_file):
-                            with open(list_file, 'r', encoding='utf-8') as lf:
-                                for l in lf:
-                                    if not clean_ip:
-                                        m_ip = re.search(r'@([0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):', l)
-                                        if m_ip:
-                                            clean_ip = m_ip.group(1)
-                                    if not clean_fm:
-                                        m_fm = re.search(r'[?&]fm=([^&#]+)', l)
-                                        if m_fm:
-                                            try:
-                                                parsed_fm = json.loads(urllib.parse.unquote(m_fm.group(1)))
-                                                if isinstance(parsed_fm, dict) and "tcp" in parsed_fm:
-                                                    clean_fm = parsed_fm
-                                            except Exception:
-                                                pass
-                                    if clean_ip and clean_fm:
-                                        break
-            except Exception:
-                pass
-
-    return clean_ip or "188.114.97.6", clean_fm or DEFAULT_FINALMASK_SETTINGS
-
 PREFERRED_TARGETS = [
     "www.npmjs.com", "www.canva.com", "unpkg.com", "www.speedtest.net",
     "www.cdnjs.com", "www.nodejs.org", "141.101.90.101", "104.18.2.92"
 ]
-DYNAMIC_CLEAN_IP, FINALMASK_SETTINGS = get_dynamic_patterniha_settings()
-RESILIENCE_TARGETS = PREFERRED_TARGETS + ([DYNAMIC_CLEAN_IP] * 3)
+RESILIENCE_TARGETS = list(PREFERRED_TARGETS)
 ECH_RESOLVERS = [
     "cloudflare-ech.com+https://8.8.8.8/dns-query",
     "crypto.cloudflare.com+https://9.9.9.9/dns-query",
@@ -429,7 +225,7 @@ ECH_RESOLVERS = [
 ]
 ECH_WEIGHTS = [1] * len(ECH_RESOLVERS)
 
-def apply_balanced_style_to_link(link):
+def apply_balanced_style_to_link(link, allow_ech=False):
     try:
         if not (link.startswith('vless://') or link.startswith('trojan://')):
             return link
@@ -449,39 +245,20 @@ def apply_balanced_style_to_link(link):
         if net in ['ws', 'httpupgrade', 'xhttp']:
             if 'host' not in params or not params['host']:
                 params['host'] = origin_sni
+        if 'alpn' in params and net in ['ws', 'httpupgrade', 'xhttp', 'grpc']:
+            alpns = [a.strip() for a in params['alpn'].split(',') if a.strip() and a.strip().lower() != 'h3']
+            params['alpn'] = ','.join(alpns) if alpns else 'h2,http/1.1'
 
-        style = random.choices(
-            ['fm', 'fm_ech', 'fragment', 'clean', 'ech'],
-            weights=[0.35, 0.20, 0.15, 0.20, 0.10],
-            k=1
-        )[0]
-
-        if style == 'fm':
-            params['fp'] = 'unsafe'
-            params['fm'] = json.dumps(FINALMASK_SETTINGS, separators=(',', ':'))
-            params.pop('ech', None)
-            params.pop('fragment', None)
-        elif style == 'fm_ech':
-            params['fp'] = 'chrome'
-            params['fm'] = json.dumps(FINALMASK_SETTINGS, separators=(',', ':'))
-            params['ech'] = random.choices(ECH_RESOLVERS, weights=ECH_WEIGHTS, k=1)[0]
-            params.pop('fragment', None)
-        elif style == 'fragment':
-            params['fp'] = 'chrome'
-            frag_options = ['0,104,tlshello,0', '1-3,5-10,tlshello,1', '104,114,1']
-            params['fragment'] = random.choice(frag_options)
-            params.pop('fm', None)
-            params.pop('ech', None)
-        elif style == 'clean':
-            params['fp'] = random.choice(['chrome', 'firefox', 'safari', 'ios', 'edge'])
-            params.pop('fm', None)
-            params.pop('ech', None)
-            params.pop('fragment', None)
-        elif style == 'ech':
+        params.pop('fm', None)
+        params.pop('fragment', None)
+        if allow_ech and random.random() < 0.20:
             params['fp'] = 'chrome'
             params['ech'] = random.choices(ECH_RESOLVERS, weights=ECH_WEIGHTS, k=1)[0]
-            params.pop('fm', None)
-            params.pop('fragment', None)
+        else:
+            fp_cur = (params.get('fp') or '').lower()
+            if not fp_cur or fp_cur == 'unsafe':
+                params['fp'] = random.choice(['chrome', 'firefox', 'safari', 'ios', 'edge'])
+            params.pop('ech', None)
 
         new_query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
         frag = f"#{parsed.fragment}" if parsed.fragment else ""
@@ -636,7 +413,7 @@ def ensure_empty_files():
     for p in ['vmess.txt', 'vless.txt', 'trojan.txt', 'ss.txt']:
         open(os.path.join(SPLITTED_OUTPUT_DIR, p), 'w').close()
 
-def create_resilience_clone(node, theme_name, style='fm'):
+def create_resilience_clone(node, theme_name, style='clean'):
     link = node.get('link', '')
     ip = node.get('ip', '')
     if not is_cloudflare_ip(ip): return None
@@ -674,39 +451,24 @@ def create_resilience_clone(node, theme_name, style='fm'):
             params['sni'] = origin_sni
             if net in ['ws', 'httpupgrade', 'xhttp']:
                 if 'host' not in params or not params['host']: params['host'] = origin_sni
+            if 'alpn' in params:
+                alpns = [a.strip() for a in params['alpn'].split(',') if a.strip() and a.strip().lower() != 'h3']
+                params['alpn'] = ','.join(alpns) if alpns else 'h2,http/1.1'
 
             params['security'] = 'tls'
             params.pop('cipherSuites', None)
             params.pop('cs', None)
+            params.pop('fm', None)
+            params.pop('fragment', None)
             if scheme == 'vless' and not params.get('encryption'):
                 params['encryption'] = 'none'
 
-            if style == 'fm':
-                params['fp'] = 'unsafe'
-                params['fm'] = json.dumps(FINALMASK_SETTINGS, separators=(',', ':'))
-                params.pop('ech', None)
-                params.pop('fragment', None)
-            elif style == 'fm_ech':
+            if style == 'ech':
                 params['fp'] = 'chrome'
-                params['fm'] = json.dumps(FINALMASK_SETTINGS, separators=(',', ':'))
                 params['ech'] = random.choices(ECH_RESOLVERS, weights=ECH_WEIGHTS, k=1)[0]
-                params.pop('fragment', None)
-            elif style == 'fragment':
-                params['fp'] = 'chrome'
-                frag_options = ['0,104,tlshello,0', '1-3,5-10,tlshello,1', '104,114,1']
-                params['fragment'] = random.choice(frag_options)
-                params.pop('fm', None)
-                params.pop('ech', None)
-            elif style == 'clean':
+            else:
                 params['fp'] = random.choice(['chrome', 'firefox', 'safari', 'ios', 'edge'])
-                params.pop('fm', None)
                 params.pop('ech', None)
-                params.pop('fragment', None)
-            elif style == 'ech':
-                params['fp'] = 'chrome'
-                params['ech'] = random.choices(ECH_RESOLVERS, weights=ECH_WEIGHTS, k=1)[0]
-                params.pop('fm', None)
-                params.pop('fragment', None)
 
             server = target_addr
             new_query = urllib.parse.urlencode(params, quote_via=urllib.parse.quote)
@@ -801,21 +563,15 @@ def process_and_save_results():
     tested_count = len(nodes)
     total_incoming_nodes = tested_count + parse_error_count
 
-    patterniha_initial_sigs = {get_proxy_signature(l) for l in get_patterniha_raw_links() if l}
-
     for node in nodes:
         speed = node.get('avg_speed', 0)
         delay = node.get('delay', 9999)
-        speed_mb = speed / 1_000_000
-
-        if delay > 0 and delay < 5000:
+        if 0 < delay < 5000 and speed >= MIN_WORKING_SPEED_BPS:
+            speed_mb = speed / 1_000_000
             latency_score = max(0, 100 - (delay / 10))
+            node['health_score'] = (speed_mb * 7) + (latency_score * 0.3)
         else:
-            latency_score = 0
-
-        node['health_score'] = (speed_mb * 7) + (latency_score * 0.3)
-        if get_proxy_signature(node.get('link', '')) in patterniha_initial_sigs and 0 < delay < 5000:
-            node['health_score'] = max(0.1, node['health_score'])
+            node['health_score'] = 0
 
     working_nodes = [node for node in nodes if node.get('health_score', 0) > 0]
     
@@ -877,11 +633,9 @@ def process_and_save_results():
                 
                 speed_mb = sim_speed / 1_000_000
                 latency_score = max(0, 100 - (sim_delay / 10)) if 0 < sim_delay < 5000 else 0
-                new_health = (speed_mb * 7) + (latency_score * 0.3)
+                new_health = (speed_mb * 7) + (latency_score * 0.3) if sim_speed >= MIN_WORKING_SPEED_BPS else 0
                 link = node.get('link')
-                if link and get_proxy_signature(link) in patterniha_initial_sigs and 0 < sim_delay < 5000:
-                    new_health = max(0.1, new_health)
-                if link:
+                if link and new_health > 0:
                     raw_processed.append({
                         'link': link, 'ip': ip_address, 'tag': node.get('tag', 'N/A'),
                         'speed': sim_speed, 'delay': int(sim_delay),
@@ -965,32 +719,22 @@ def process_and_save_results():
             raw_link = f"{base_part}?{query_part}{frag_part}"
         raw_link = re.sub(r'([?&])allowInsecure=(?:1|true)', r'\1allowInsecure=0', raw_link, flags=re.IGNORECASE)
         raw_link = re.sub(r'([?&])insecure=(?:1|true)', r'\1insecure=0', raw_link, flags=re.IGNORECASE)
+        raw_link = re.sub(r'([?&])fp=unsafe(?=[&#]|$)', r'\1fp=chrome', raw_link, flags=re.IGNORECASE)
+        raw_link = re.sub(r'([?&])(?:fm|fragment)=[^&#]*(&?)', lambda m: m.group(1) if m.group(1) == '?' and m.group(2) else ('&' if m.group(1) == '&' and m.group(2) else ''), raw_link)
+        raw_link = raw_link.replace('?&', '?').rstrip('?&')
 
-        def process_fm(m):
-            raw_fm = urllib.parse.unquote(m.group(2))
-            valid_fm = None
-            for candidate in [raw_fm, raw_fm.replace('+', ' ')]:
-                try:
-                    obj = json.loads(candidate)
-                    if isinstance(obj, dict) and any(x in obj for x in ("tcp", "udp", "quicParams")):
-                        valid_fm = json.dumps(obj, separators=(',', ':'))
-                        break
-                except Exception:
-                    pass
-            
-            if valid_fm:
-                return m.group(1) + "fm=" + urllib.parse.quote(valid_fm) + m.group(3)
-            else:
-                if m.group(1) == '?' and m.group(3) == '&': return '?'
-                elif m.group(1) == '&' and m.group(3) == '&': return '&'
-                else: return ''
-
-        if "fm=" in raw_link:
-            while True:
-                new_link = re.sub(r'([?&])fm=([^&#]*)(&?)', process_fm, raw_link)
-                if new_link == raw_link:
-                    break
-                raw_link = new_link
+        if raw_link.startswith(("vless://", "trojan://")) and "alpn=" in raw_link.lower():
+            try:
+                _u = urllib.parse.urlparse(raw_link)
+                _q = dict(urllib.parse.parse_qsl(_u.query, keep_blank_values=True))
+                _net = (_q.get("type") or "tcp").lower()
+                if "alpn" in _q and _net in ("xhttp", "ws", "grpc", "httpupgrade", "splithttp", "h2", "http"):
+                    _alpns = [a.strip() for a in _q["alpn"].split(",") if a.strip() and a.strip().lower() != "h3"]
+                    _q["alpn"] = ",".join(_alpns) if _alpns else "h2,http/1.1"
+                    _frag = f"#{_u.fragment}" if _u.fragment else ""
+                    raw_link = f"{_u.scheme}://{_u.netloc}?{urllib.parse.urlencode(_q, quote_via=urllib.parse.quote)}{_frag}"
+            except Exception:
+                pass
 
         if "ech=" in raw_link:
             det_ech = ECH_RESOLVERS[sum(raw_link.split('?', 1)[0].encode('utf-8')) % len(ECH_RESOLVERS)]
@@ -1046,9 +790,45 @@ def process_and_save_results():
         except Exception:
             return False
 
+    def is_xhttp(link):
+        l = link.lower()
+        return 'type=xhttp' in l or 'type%3dxhttp' in l
+
+    def is_ipv6_literal(link):
+        try:
+            if link.startswith(('vless://', 'trojan://', 'ss://')):
+                host = (urllib.parse.urlparse(link).hostname or '').strip('[]')
+                return bool(host) and ipaddress.ip_address(host).version == 6
+            elif link.startswith('vmess://'):
+                b64 = link[8:].split('#')[0]
+                b64 += '=' * (-len(b64) % 4)
+                j = json.loads(base64.b64decode(b64.replace('-', '+').replace('_', '/')).decode('utf-8', errors='ignore'))
+                host = str(j.get('add', '')).strip('[]')
+                return bool(host) and ipaddress.ip_address(host).version == 6
+        except Exception:
+            pass
+        return False
+
     def is_safe_node(link):
         try:
             link = clean_link_params(link)
+            server = ''
+            if link.startswith(('vless://', 'trojan://', 'ss://')):
+                parsed = urllib.parse.urlparse(link)
+                server = (parsed.hostname or '').strip('[]').lower()
+            elif link.startswith('vmess://'):
+                b64 = link[8:].split('#')[0]
+                b64 += '=' * (-len(b64) % 4)
+                j = json.loads(base64.b64decode(b64.replace('-', '+').replace('_', '/')).decode('utf-8', errors='ignore'))
+                server = str(j.get('add', '')).strip('[]').lower()
+
+            if not server or server in ('localhost', '0.0.0.0'):
+                return False
+            if is_ip_address(server):
+                ip = ipaddress.ip_address(server)
+                if ip.is_private or ip.is_loopback or ip.is_unspecified or ip.is_link_local or ip.is_reserved or ip.is_multicast:
+                    return False
+
             if link.startswith(('vless://', 'trojan://')):
                 parsed = urllib.parse.urlparse(link)
                 params = dict(urllib.parse.parse_qsl(parsed.query, keep_blank_values=True))
@@ -1057,14 +837,12 @@ def process_and_save_results():
                 enc = params.get('encryption', 'none').lower()
                 if sec in ['tls', 'reality'] or enc not in ['none', '']:
                     return True
-                server = (parsed.hostname or '').strip('[]')
                 if is_ip_address(server):
-                    ip = ipaddress.ip_address(server)
-                    return ip.is_private or ip.is_loopback
+                    return False
                 return True
             return True
         except Exception:
-            return True
+            return False
 
     unique_nodes = [node for node in seen_signatures.values() if is_safe_node(node['link'])]
     unique_nodes.sort(key=lambda x: x.get('health_score', 0), reverse=True)
@@ -1126,12 +904,15 @@ def process_and_save_results():
 
         if port == 443:
             score += 15
-        if net in ['xhttp', 'grpc']:
+        if net == 'xhttp':
+            score += 35
+        elif net == 'grpc':
             score += 10
         if '.ir' in sni or sni.endswith('.ir.'):
             score += 25
         return score
 
+    resilience_candidates = [p for p in resilience_candidates if not is_ipv6_literal(p['link'])]
     resilience_candidates.sort(key=calculate_iran_score, reverse=True)
     resilience_nodes = []
     theme_pool = list(RESILIENCE_THEMES)
@@ -1146,13 +927,8 @@ def process_and_save_results():
         current_theme = theme_pool.pop(0)
         theme_name = f"{current_theme}-{random.randint(1000, 9999)}"
 
-        # Balanced Anti-Censorship Distribution across 5 distinct styles:
-        # 35% FinalMask (FM), 20% FM+ECH Hybrid, 15% Legacy Fragment, 20% Clean TLS, 10% Pure ECH
-        chosen_style = random.choices(
-            ['fm', 'fm_ech', 'fragment', 'clean', 'ech'],
-            weights=[0.35, 0.20, 0.15, 0.20, 0.10],
-            k=1
-        )[0]
+        # 80% Clean TLS (max compatibility across Xray clients + Iran/Global), 20% Clean ECH
+        chosen_style = random.choices(['clean', 'ech'], weights=[0.80, 0.20], k=1)[0]
         cloned = create_resilience_clone(node, theme_name, style=chosen_style)
         if cloned: resilience_nodes.append(cloned)
         else: theme_pool.insert(0, current_theme)
@@ -1176,8 +952,8 @@ def process_and_save_results():
     diversity_nodes_by_country = {}
     for node in all_processed_nodes:
         c = node['country']
-        if c in ['RELAY', 'XX']: continue
-        if node['delay'] < 2000 and node['speed'] >= 50000:
+        if c in ['RELAY', 'XX'] or c in BLOCKED_COUNTRIES: continue
+        if node['delay'] < 2000 and node['speed'] >= MIN_WORKING_SPEED_BPS:
             if c not in diversity_nodes_by_country: diversity_nodes_by_country[c] = []
             diversity_nodes_by_country[c].append(node)
 
@@ -1205,6 +981,7 @@ def process_and_save_results():
         if link.startswith("trojan://"): trojan_out.append(link)
         if link.startswith("ss://"): ss_out.append(link)
 
+    os.makedirs(SPLITTED_OUTPUT_DIR, exist_ok=True)
     with open(os.path.join(SPLITTED_OUTPUT_DIR, "vmess.txt"), 'w') as f: f.write("\n".join(vmess_out))
     with open(os.path.join(SPLITTED_OUTPUT_DIR, "vless.txt"), 'w') as f: f.write("\n".join(vless_out))
     with open(os.path.join(SPLITTED_OUTPUT_DIR, "trojan.txt"), 'w') as f: f.write("\n".join(trojan_out))
@@ -1213,17 +990,10 @@ def process_and_save_results():
     log_list = [f"name: {n['tag']} | avg_speed: {n.get('speed',0)/1_048_576:.3f} MB/s | delay: {n['delay']} ms\n" for n in conventional_nodes]
     with open(LOG_INFO_FILE, 'w', encoding='utf-8') as f: f.writelines(log_list)
 
-    commit_dt = get_patterniha_commit_time()
-    now_utc = datetime.datetime.now(datetime.timezone.utc)
-    patterniha_age_hours = (now_utc - commit_dt).total_seconds() / 3600.0 if commit_dt else 999.0
-    is_patterniha_old = patterniha_age_hours > 12.0
-    raw_patterniha_links = get_patterniha_raw_links()
-
-    probe_candidates = list(full_links)
-    if is_patterniha_old and raw_patterniha_links:
-        p_probe_links = [clean_link_params(l) for l in raw_patterniha_links if l and l.startswith(('vless://', 'trojan://')) and is_link_secure(l)]
-        seen_cand = set(p_probe_links)
-        probe_candidates = p_probe_links + [l for l in full_links if l not in seen_cand]
+    # Prioritize non-IPv6 XHTTP and fast secure nodes at the top of local Iran probe candidates
+    probe_xhttp = [n['link'] for n in conventional_nodes if is_xhttp(n['link']) and not is_ipv6_literal(n['link']) and is_link_secure(n['link'])]
+    probe_rest = [l for l in full_links if not is_ipv6_literal(l) and l not in set(probe_xhttp)]
+    probe_candidates = probe_xhttp + probe_rest
 
     print("\n--- Initiating Local Iran Probe Coordination ---")
     iran_verified_records = coordinate_iran_probe(probe_candidates)
@@ -1234,7 +1004,7 @@ def process_and_save_results():
     eternity_candidates = []
     for node in conventional_nodes:
         link = node['link']
-        if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link):
+        if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link) or is_ipv6_literal(link):
             continue
         uuid = get_uuid(link)
         if not uuid:
@@ -1246,7 +1016,7 @@ def process_and_save_results():
 
     nodes_by_country = {}
     for node in eternity_candidates:
-        if node['speed'] > 50000:
+        if node['speed'] >= MIN_WORKING_SPEED_BPS:
             c = node['country']
             if c not in nodes_by_country:
                 nodes_by_country[c] = []
@@ -1266,7 +1036,7 @@ def process_and_save_results():
     def add_to_eternity(n, ignore_country_limit=False):
         nonlocal reality_c
         link = n.get('link', '')
-        if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link):
+        if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link) or is_ipv6_literal(link):
             return False
         is_reality = is_vless_reality(link)
         if is_reality and reality_c >= REALITY_MAX_SIZE:
@@ -1289,17 +1059,17 @@ def process_and_save_results():
         return True
 
     verified_map = {item['link']: item.get('delay', 9999) for item in iran_verified_records if 'link' in item} if iran_verified_records else {}
-    verified_sigs = {get_proxy_signature(item['link']): item.get('delay', 9999) for item in iran_verified_records if 'link' in item and get_proxy_signature(item['link'])} if iran_verified_records else {}
 
     if iran_verified_records:
         verified_nodes_pool = []
         for n in conventional_nodes:
-            if n['link'] in verified_map and not n['link'].startswith(('ss://', 'vmess://')) and is_link_secure(n['link']):
+            if n['link'] in verified_map and not n['link'].startswith(('ss://', 'vmess://')) and is_link_secure(n['link']) and not is_ipv6_literal(n['link']):
                 node_copy = n.copy()
                 node_copy['iran_delay'] = verified_map[n['link']]
+                node_copy['iran_verified'] = True
                 verified_nodes_pool.append(node_copy)
 
-        verified_nodes_pool.sort(key=lambda x: -x.get('speed', 0))
+        verified_nodes_pool.sort(key=lambda x: (not is_xhttp(x['link']), -x.get('speed', 0)))
         verified_added_count = 0
         for vn in verified_nodes_pool:
             if verified_added_count >= 70 or len(eternity_nodes) >= ETERNITY_LIST_SIZE:
@@ -1307,95 +1077,15 @@ def process_and_save_results():
             if add_to_eternity(vn, ignore_country_limit=True):
                 verified_added_count += 1
 
-    if not raw_patterniha_links:
-        raw_patterniha_links = get_patterniha_raw_links()
-
-    patterniha_sigs = set()
-    for l in raw_patterniha_links:
-        if not l: continue
-        sig = get_proxy_signature(l)
-        if sig: patterniha_sigs.add(sig)
-        cl_sig = get_proxy_signature(clean_link_params(l))
-        if cl_sig: patterniha_sigs.add(cl_sig)
-
-    patterniha_working = [
-        n for n in conventional_nodes
-        if not n['link'].startswith(('ss://', 'vmess://'))
-        and is_link_secure(n['link'])
-        and get_proxy_signature(n['link']) in patterniha_sigs
-        and get_proxy_signature(n['link']) not in selected_sigs
-        and n['link'] not in selected
-        and 0 < n.get('delay', 9999) < 5000
-    ]
-
-    require_local_verified = bool(iran_verified_records and is_patterniha_old)
-    if require_local_verified:
-        patterniha_working = [
-            n for n in patterniha_working
-            if n['link'] in verified_map or get_proxy_signature(n['link']) in verified_sigs
-        ]
-
-    patterniha_working.sort(key=lambda x: (-x.get('speed', 0), x.get('delay', 9999)))
-
-    for n in patterniha_working[:20]:
-        if len(eternity_nodes) >= ETERNITY_LIST_SIZE:
+    # Reserve up to 35 dedicated slots for fast working XHTTP nodes (non-CF Direct TLS first, then REALITY/CF)
+    xhttp_pool = [n for n in eternity_candidates if is_xhttp(n['link']) and n['link'] not in selected]
+    xhttp_pool.sort(key=lambda x: (x.get('country') == 'RELAY', -x.get('speed', 0)))
+    xhttp_added = 0
+    for xn in xhttp_pool:
+        if xhttp_added >= 35 or len(eternity_nodes) >= ETERNITY_LIST_SIZE:
             break
-        add_to_eternity(n, ignore_country_limit=True)
-
-    patterniha_untested_links = []
-    if require_local_verified:
-        for raw_link in raw_patterniha_links:
-            if len(eternity_nodes) >= ETERNITY_LIST_SIZE:
-                break
-            if not raw_link or not raw_link.startswith(('vless://', 'trojan://')) or not is_link_secure(raw_link):
-                continue
-            cleaned = clean_link_params(raw_link)
-            sig = get_proxy_signature(cleaned)
-            if sig in selected_sigs or raw_link in selected or cleaned in selected:
-                continue
-            if raw_link in verified_map or cleaned in verified_map or sig in verified_sigs:
-                v_delay = verified_map.get(raw_link) or verified_map.get(cleaned) or verified_sigs.get(sig, 999)
-                tag = f"🏁 Relay-{random.randint(1000, 9999)}"
-                formatted_link = f"{cleaned.split('#')[0]}#{urllib.parse.quote(tag)}"
-                v_node = {
-                    'link': formatted_link,
-                    'tag': tag,
-                    'country': 'RELAY',
-                    'country_name': 'Relay',
-                    'speed': 1000000,
-                    'delay': v_delay,
-                    'iran_delay': v_delay,
-                    'health_score': max(0.1, 100 - (v_delay / 10))
-                }
-                if add_to_eternity(v_node, ignore_country_limit=True):
-                    selected.add(raw_link)
-                    selected.add(cleaned)
-                    patterniha_untested_links.append(formatted_link)
-    elif raw_patterniha_links:
-        untested_candidates = [
-            l for l in raw_patterniha_links
-            if l and get_proxy_signature(l) not in selected_sigs and is_link_secure(l)
-        ]
-        untested_sample = random.sample(untested_candidates, min(5, len(untested_candidates))) if untested_candidates else []
-        for raw_link in untested_sample:
-            if len(eternity_nodes) >= ETERNITY_LIST_SIZE:
-                break
-            cleaned = clean_link_params(raw_link)
-            tag = f"🏁 Relay-{random.randint(1000, 9999)}"
-            formatted_link = f"{cleaned.split('#')[0]}#{urllib.parse.quote(tag)}"
-            untested_node = {
-                'link': formatted_link,
-                'tag': tag,
-                'country': 'RELAY',
-                'country_name': 'Relay',
-                'speed': 0,
-                'delay': 0,
-                'health_score': 0
-            }
-            if add_to_eternity(untested_node, ignore_country_limit=True):
-                selected.add(raw_link)
-                selected.add(cleaned)
-                patterniha_untested_links.append(formatted_link)
+        if add_to_eternity(xn, ignore_country_limit=True):
+            xhttp_added += 1
 
     for c in sorted(nodes_by_country.keys()):
         limit = COUNTRY_NODE_LIMITS.get(c, NODES_PER_COUNTRY)
@@ -1417,8 +1107,9 @@ def process_and_save_results():
     eternity_links = []
     for p in eternity_nodes:
         link = p['link']
-        if (p.get('country') == 'RELAY' or is_cloudflare_ip(p.get('ip', ''))) and not is_vless_reality(link):
-            link = apply_balanced_style_to_link(link)
+        # Never mutate Iran-probe-verified links; sanitize unverified CF/Relay links cleanly (no fm/fp=unsafe)
+        if not p.get('iran_verified') and (p.get('country') == 'RELAY' or is_cloudflare_ip(p.get('ip', ''))) and not is_vless_reality(link):
+            link = apply_balanced_style_to_link(link, allow_ech=False)
         eternity_links.append(link)
     random.shuffle(eternity_links)
 

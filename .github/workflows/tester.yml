@@ -7,6 +7,14 @@ on:
         description: "Trigger VPB Telegram Bot"
         type: boolean
         default: true
+      collector_run_id:
+        description: "Collector workflow run ID (optional, defaults to latest successful)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+  actions: read
 
 jobs:
   prepare-matrix:
@@ -14,27 +22,37 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set-matrix.outputs.matrix }}
+      collector_run_id: ${{ steps.set-matrix.outputs.collector_run_id }}
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - name: Download Collected Proxies Artifact
+        id: fetch-artifact
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RUN_ID="${{ inputs.collector_run_id }}"
+          if [ -z "$RUN_ID" ]; then
+            RUN_ID=$(gh run list --repo "${{ github.repository }}" --workflow=Collector.yml --status=success --limit=1 --json databaseId --jq '.[0].databaseId')
+          fi
+          if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+            echo "No successful Collector.yml run found."
+            exit 1
+          fi
+          echo "Using Collector run ID: $RUN_ID"
+          echo "run_id=$RUN_ID" >> $GITHUB_OUTPUT
+          gh run download "$RUN_ID" --repo "${{ github.repository }}" -n collected-proxies
 
       - id: set-matrix
         name: Generate matrix bounds
         run: |
           cat <<'EOF' > matrix_gen.py
-          import base64, math, sys, json, glob
+          import math, sys, json
           try:
-              lines = []
-              for f in sorted(glob.glob('./sub/sub_merge_base64*.txt')):
-                  with open(f, 'r') as file:
-                      b64 = file.read().strip()
-                  if b64:
-                      decoded = base64.b64decode(b64).decode('utf-8', errors='ignore')
-                      lines.extend([l for l in decoded.splitlines() if l.strip()])
-              
+              with open('collected_proxies.txt', 'r', encoding='utf-8', errors='ignore') as file:
+                  lines = [l.strip() for l in file if l.strip()]
+
               total = len(lines)
               if total == 0:
-                  print("Decoded file contains no valid proxy links.")
+                  print("Collected file contains no valid proxy links.")
                   sys.exit(1)
 
               print(f"Total proxies found: {total}")
@@ -53,6 +71,7 @@ jobs:
               sys.exit(1)
           EOF
 
+          echo "collector_run_id=${{ steps.fetch-artifact.outputs.run_id }}" >> $GITHUB_OUTPUT
           if python matrix_gen.py; then
             MATRIX_STR=$(cat matrix.json)
             echo "matrix=$MATRIX_STR" >> $GITHUB_OUTPUT
@@ -70,9 +89,6 @@ jobs:
       matrix: ${{ fromJSON(needs.prepare-matrix.outputs.matrix) }}
       fail-fast: false
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
-
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
@@ -92,8 +108,11 @@ jobs:
           chmod +x xray
 
       - name: Prepare Chunk
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python -c "import base64, glob; open('proxies.txt', 'w', encoding='utf-8').write('\n'.join([base64.b64decode(open(f).read().strip()).decode('utf-8', errors='ignore') for f in sorted(glob.glob('./sub/sub_merge_base64*.txt')) if open(f).read().strip()]))"
+          gh run download "${{ needs.prepare-matrix.outputs.collector_run_id }}" --repo "${{ github.repository }}" -n collected-proxies
+          mv collected_proxies.txt proxies.txt
 
       - name: Write Xray Tester (Part 1)
         run: |
@@ -234,10 +253,32 @@ jobs:
                       if used_ports is not None: used_ports.add(port)
                       return port
 
+          def is_disallowed_server(server):
+              if not server: return True
+              s = str(server).strip().strip('[]').lower()
+              if not s or s in ('localhost', '0.0.0.0'): return True
+              try:
+                  ip_obj = ipaddress.ip_address(s)
+                  if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_unspecified or ip_obj.is_link_local or ip_obj.is_reserved or ip_obj.is_multicast:
+                      return True
+              except ValueError:
+                  pass
+              return False
+
+          def sanitize_alpn(alpn_list, net_type):
+              cleaned = [a.strip() for a in alpn_list if a and a.strip()]
+              if net_type in ['xhttp', 'ws', 'grpc', 'httpupgrade']:
+                  tcp_only = [a for a in cleaned if a.lower() != 'h3']
+                  if cleaned and not tcp_only:
+                      return ['h2', 'http/1.1']
+                  return tcp_only
+              return cleaned
+
           def parse_vless(link, index):
               parsed = urllib.parse.urlparse(link)
               uuid, server = parsed.username, parsed.hostname
               if not uuid or not server: raise Exception("Invalid vless format")
+              if is_disallowed_server(server): raise Exception("Private/loopback server prohibited")
               if not is_valid_uuid_or_id(uuid): raise Exception("Invalid VLESS UUID")
 
               try: port = int(parsed.port or 443)
@@ -293,7 +334,9 @@ jobs:
                       "fingerprint": fp_val
                   }
                   alpn = clean_str(params.get('alpn', [''])[0])
-                  if alpn: config['streamSettings']['tlsSettings']['alpn'] = [a.strip() for a in alpn.split(',') if a.strip()]
+                  if alpn:
+                      alpn_clean = sanitize_alpn(alpn.split(','), net_type)
+                      if alpn_clean: config['streamSettings']['tlsSettings']['alpn'] = alpn_clean
               elif sec == 'reality':
                   pbk = clean_str(params.get('pbk', [''])[0])
                   if not is_valid_reality_pbk(pbk): raise Exception("Invalid/Mangled REALITY pbk")
@@ -377,6 +420,7 @@ jobs:
               server = j.get('add', '')
               uuid = j.get('id', '')
               if not server: raise Exception("Missing server")
+              if is_disallowed_server(server): raise Exception("Private/loopback server prohibited")
               if not is_valid_uuid_or_id(uuid): raise Exception("Invalid VMess UUID")
 
               try: port = int(j.get('port', 443))
@@ -424,10 +468,10 @@ jobs:
                   }
                   alpn = j.get('alpn')
                   if isinstance(alpn, list):
-                      alpn_list = [str(a).strip() for a in alpn if str(a).strip()]
+                      alpn_list = sanitize_alpn([str(a) for a in alpn], net)
                       if alpn_list: config['streamSettings']['tlsSettings']['alpn'] = alpn_list
                   elif isinstance(alpn, str) and alpn.strip():
-                      alpn_list = [a.strip() for a in alpn.split(',') if a.strip()]
+                      alpn_list = sanitize_alpn(alpn.split(','), net)
                       if alpn_list: config['streamSettings']['tlsSettings']['alpn'] = alpn_list
               elif tls == 'reality':
                   pbk = clean_str(j.get('pbk', ''))
@@ -521,6 +565,7 @@ jobs:
               server, port_str = server_port.rsplit(':', 1)
               server = server.strip('[]')
               if not server: raise Exception("Missing server")
+              if is_disallowed_server(server): raise Exception("Private/loopback server prohibited")
               try: port = int(clean_str(port_str))
               except: port = 443
               if not (1 <= port <= 65535): raise Exception("Invalid port bounds")
@@ -535,6 +580,7 @@ jobs:
               parsed = urllib.parse.urlparse(link)
               server = parsed.hostname
               if not server: raise Exception("Missing server")
+              if is_disallowed_server(server): raise Exception("Private/loopback server prohibited")
               try: port = int(parsed.port or 443)
               except: port = 443
               if not (1 <= port <= 65535): raise Exception("Invalid port bounds")
@@ -581,7 +627,9 @@ jobs:
                       "fingerprint": fp_val
                   }
                   alpn = clean_str(params.get('alpn', [''])[0])
-                  if alpn: config['streamSettings']['tlsSettings']['alpn'] = [a.strip() for a in alpn.split(',') if a.strip()]
+                  if alpn:
+                      alpn_clean = sanitize_alpn(alpn.split(','), net)
+                      if alpn_clean: config['streamSettings']['tlsSettings']['alpn'] = alpn_clean
               elif sec == 'reality':
                   pbk = clean_str(params.get('pbk', [''])[0])
                   if not is_valid_reality_pbk(pbk): raise Exception("Invalid/Mangled REALITY pbk")
@@ -639,26 +687,36 @@ jobs:
                   config['streamSettings']['xhttpSettings'] = xhttp_settings
               return config, server, name
 
+          SPEED_TEST_URLS = [
+              "https://proof.ovh.net/files/1Mb.dat",
+              "https://cachefly.cachefly.net/1mb.test",
+          ]
+
           def test_node(port):
               proxies = {"http": f"http://127.0.0.1:{port}", "https": f"http://127.0.0.1:{port}"}
               delay, speed = 0, 0
               try:
                   start = time.time()
-                  resp = requests.head("http://www.gstatic.com/generate_204", proxies=proxies, timeout=10)
+                  resp = requests.head("https://www.gstatic.com/generate_204", proxies=proxies, timeout=8)
                   if resp.status_code in (200, 204):
                       delay = max(1, int((time.time() - start) * 1000))
-                      try:
-                          start_speed = time.time()
-                          with requests.get("https://speed.cloudflare.com/__down?bytes=5000000", proxies=proxies, timeout=8, stream=True) as r:
-                              if r.status_code == 200:
-                                  bytes_received = 0
-                                  for chunk in r.iter_content(8192):
-                                      bytes_received += len(chunk)
-                                      if time.time() - start_speed > 6: break
-                                  duration = time.time() - start_speed
-                                  if duration > 0: speed = int(bytes_received / duration)
-                      except Exception: pass
-              except Exception: pass
+                      for dl_url in SPEED_TEST_URLS:
+                          try:
+                              start_speed = time.time()
+                              with requests.get(dl_url, proxies=proxies, timeout=(5, 8), stream=True) as r:
+                                  if r.status_code == 200:
+                                      bytes_received = 0
+                                      for chunk in r.iter_content(16384):
+                                          bytes_received += len(chunk)
+                                          if time.time() - start_speed > 6: break
+                                      duration = time.time() - start_speed
+                                      if duration > 0 and bytes_received >= 65536:
+                                          speed = int(bytes_received / duration)
+                                          break
+                          except Exception:
+                              continue
+              except Exception:
+                  pass
               return delay, speed
 
           parsers = {'vless://': parse_vless, 'vmess://': parse_vmess, 'ss://': parse_ss, 'trojan://': parse_trojan}
@@ -722,36 +780,22 @@ jobs:
                   raw_link = f"{base_part}?{query_part}{frag_part}"
               raw_link = re.sub(r'([?&])allowInsecure=(?:1|true)', r'\1allowInsecure=0', raw_link, flags=re.IGNORECASE)
               raw_link = re.sub(r'([?&])insecure=(?:1|true)', r'\1insecure=0', raw_link, flags=re.IGNORECASE)
+              raw_link = re.sub(r'([?&])fp=unsafe(?=[&#]|$)', r'\1fp=chrome', raw_link, flags=re.IGNORECASE)
+              raw_link = re.sub(r'([?&])(?:fm|fragment)=[^&#]*(&?)', lambda m: m.group(1) if m.group(1) == '?' and m.group(2) else ('&' if m.group(1) == '&' and m.group(2) else ''), raw_link)
+              raw_link = raw_link.replace('?&', '?').rstrip('?&')
 
-              def process_fm(m):
-                  raw_fm = urllib.parse.unquote(m.group(2))
-                  valid_fm = None
-                  for candidate in [raw_fm, raw_fm.replace('+', ' ')]:
-                      try:
-                          obj = json.loads(candidate)
-                          if isinstance(obj, dict) and any(x in obj for x in ("tcp", "udp", "quicParams")):
-                              valid_fm = json.dumps(obj, separators=(',', ':'))
-                              break
-                      except Exception:
-                          pass
-                  
-                  if valid_fm:
-                      return m.group(1) + "fm=" + urllib.parse.quote(valid_fm) + m.group(3)
-                  else:
-                      if m.group(1) == '?' and m.group(3) == '&': return '?'
-                      elif m.group(1) == '&' and m.group(3) == '&': return '&'
-                      else: return ''
-
-              if "fm=" in raw_link:
-                  while True:
-                      new_link = re.sub(r'([?&])fm=([^&#]*)(&?)', process_fm, raw_link)
-                      if new_link == raw_link:
-                          break
-                      raw_link = new_link
-
-              if "ech=" in raw_link and "fm=" in raw_link:
-                  raw_link = re.sub(r'([?&])fm=[^&#]*(&?)', lambda m: m.group(1) if m.group(1) == '?' and m.group(2) else ('&' if m.group(1) == '&' and m.group(2) else ''), raw_link)
-                  raw_link = raw_link.replace('?&', '?').rstrip('?&')
+              if raw_link.startswith(("vless://", "trojan://")) and "alpn=" in raw_link.lower():
+                  try:
+                      _u = urllib.parse.urlparse(raw_link)
+                      _q = dict(urllib.parse.parse_qsl(_u.query, keep_blank_values=True))
+                      _net = (_q.get("type") or "tcp").lower()
+                      if "alpn" in _q and _net in ("xhttp", "ws", "grpc", "httpupgrade", "splithttp", "h2", "http"):
+                          _alpns = [a.strip() for a in _q["alpn"].split(",") if a.strip() and a.strip().lower() != "h3"]
+                          _q["alpn"] = ",".join(_alpns) if _alpns else "h2,http/1.1"
+                          _frag = f"#{_u.fragment}" if _u.fragment else ""
+                          raw_link = f"{_u.scheme}://{_u.netloc}?{urllib.parse.urlencode(_q, quote_via=urllib.parse.quote)}{_frag}"
+                  except Exception:
+                      pass
 
               def process_extra(m):
                   raw_extra = urllib.parse.unquote(m.group(2))
@@ -916,7 +960,7 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
         with:
-          fetch-depth: 0
+          fetch-depth: 1
 
       - name: Setup Python
         uses: actions/setup-python@v5
@@ -985,7 +1029,7 @@ jobs:
           git config --local http.version HTTP/1.1
           git rm --cached -f Logs/dead_nodes.txt 2>/dev/null || true
           rm -f Logs/dead_nodes.txt
-          git add Eternity Eternity.txt Diversity Diversity.txt Resilience.txt Resilience full.txt full_base64.txt LogInfo.txt sub/ Logs/ Stats.md
+          git add Eternity Eternity.txt Diversity Diversity.txt Resilience.txt Resilience full.txt full_base64.txt LogInfo.txt sub/splitted/ Logs/ Stats.md
           if ! git diff --staged --quiet; then
             git commit -m "✔️ Updated proxy lists and compiled statistics"
             pushed=0
