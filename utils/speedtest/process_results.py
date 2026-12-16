@@ -502,6 +502,10 @@ def create_resilience_clone(node, theme_name, style='clean'):
             j['sni'] = origin_sni
             if net in ['ws', 'httpupgrade', 'xhttp']:
                 if 'host' not in j or not j['host']: j['host'] = origin_sni
+            if j.get('alpn'):
+                raw_alpn = j['alpn'] if isinstance(j['alpn'], list) else str(j['alpn']).split(',')
+                clean_alpn = [str(a).strip() for a in raw_alpn if str(a).strip() and str(a).strip().lower() != 'h3']
+                j['alpn'] = ','.join(clean_alpn) if clean_alpn else 'h2,http/1.1'
 
             j['tls'] = 'tls'
             j['fp'] = 'chrome'
@@ -626,15 +630,16 @@ def process_and_save_results():
                     country_code, country_name = 'RELAY', 'Relay'
 
                 sim_delay = node.get('delay', 9999)
-                sim_speed = node.get('avg_speed', 0)
+                raw_speed = node.get('avg_speed', 0)
+                sim_speed = raw_speed
                 
                 if country_code in ['US', 'CA']:
                     if sim_delay < 120: sim_delay = sim_delay + ((120 - sim_delay) * 0.8)
-                    sim_speed = int(sim_speed * 0.9)
+                    sim_speed = max(MIN_WORKING_SPEED_BPS, int(sim_speed * 0.9)) if raw_speed >= MIN_WORKING_SPEED_BPS else int(sim_speed * 0.9)
                 
                 speed_mb = sim_speed / 1_000_000
                 latency_score = max(0, 100 - (sim_delay / 10)) if 0 < sim_delay < 5000 else 0
-                new_health = (speed_mb * 7) + (latency_score * 0.3) if sim_speed >= MIN_WORKING_SPEED_BPS else 0
+                new_health = (speed_mb * 7) + (latency_score * 0.3) if raw_speed >= MIN_WORKING_SPEED_BPS else 0
                 link = node.get('link')
                 if link and new_health > 0:
                     raw_processed.append({
@@ -1033,8 +1038,9 @@ def process_and_save_results():
     selected_sigs = set()
     reality_c = 0
     c_counts = {}
+    eternity_uuid_counts = {}
 
-    def add_to_eternity(n, ignore_country_limit=False, ignore_reality_limit=False):
+    def add_to_eternity(n, ignore_country_limit=False, ignore_reality_limit=False, ignore_uuid_limit=False):
         nonlocal reality_c
         link = n.get('link', '')
         if link.startswith(('ss://', 'vmess://')) or not is_link_secure(link) or is_ipv6_literal(link):
@@ -1045,6 +1051,9 @@ def process_and_save_results():
         sig = get_proxy_signature(link)
         if sig and sig in selected_sigs:
             return False
+        uid = get_uuid(link)
+        if uid and not ignore_uuid_limit and eternity_uuid_counts.get(uid, 0) >= MAX_SAME_UUID:
+            return False
         c_code = n['country']
         max_allowed = COUNTRY_MAX_LIMITS.get(c_code, 999)
         if not ignore_country_limit and c_counts.get(c_code, 0) >= max_allowed:
@@ -1054,6 +1063,8 @@ def process_and_save_results():
         selected.add(link)
         if sig:
             selected_sigs.add(sig)
+        if uid:
+            eternity_uuid_counts[uid] = eternity_uuid_counts.get(uid, 0) + 1
         c_counts[c_code] = c_counts.get(c_code, 0) + 1
         if is_reality:
             reality_c += 1
@@ -1144,8 +1155,8 @@ def process_and_save_results():
 - **Total Incoming Configs:** {total_incoming_nodes}
 - **Failed Parsing (Invalid/Corrupted):** {parse_error_count} *(See `Logs/parse_errors.txt`)*
 - **Successfully Tested by Xray:** {tested_count}
-- **Dead Nodes (Timeout/0ms):** {tested_count - len(working_nodes)}
-- **Working Nodes (Ping > 0):** {len(working_nodes)}
+- **Dead Nodes (Timeout/0ms/Slow):** {tested_count - len(working_nodes)}
+- **Working Nodes (Ping & Speed OK):** {len(working_nodes)}
 - **Iran In-Country Double-Verified Nodes:** {len(iran_verified_records)}
 
 ## 🗑️ Filtering & Deduplication

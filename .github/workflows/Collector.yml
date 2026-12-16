@@ -282,6 +282,7 @@ jobs:
           cat <<'EOF' > global_merge.py
           import glob
           import base64
+          import html
           import random
           import urllib.parse
           import json
@@ -374,6 +375,7 @@ jobs:
           dropped_uuid_spam = 0
 
           for link in raw_links:
+              link = html.unescape(link)
               sig, uid, ok = parse_meta(link)
               if not ok or not sig:
                   dropped_invalid += 1

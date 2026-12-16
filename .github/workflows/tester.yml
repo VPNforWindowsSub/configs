@@ -97,7 +97,7 @@ jobs:
       - name: Install Dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install geoip2 requests
+          pip install requests
 
       - name: Download Xray Core
         run: |
@@ -362,7 +362,7 @@ jobs:
               if net_type == 'ws':
                   config['streamSettings']['wsSettings'] = {
                       "path": clean_path(params.get('path', ['/'])[0]),
-                      "headers": {"Host": clean_str(params.get('host', [server])[0])}
+                      "host": clean_str(params.get('host', [server])[0])
                   }
               elif net_type == 'httpupgrade':
                   config['streamSettings']['httpupgradeSettings'] = {
@@ -493,7 +493,7 @@ jobs:
               if net == 'ws':
                   config['streamSettings']['wsSettings'] = {
                       "path": clean_path(j.get('path', '/')),
-                      "headers": {"Host": clean_str(j.get('host', server))}
+                      "host": clean_str(j.get('host', server))
                   }
               elif net == 'httpupgrade':
                   config['streamSettings']['httpupgradeSettings'] = {
@@ -650,7 +650,7 @@ jobs:
               if net == 'ws':
                   config['streamSettings']['wsSettings'] = {
                       "path": clean_path(params.get('path', ['/'])[0]),
-                      "headers": {"Host": clean_str(params.get('host', [server])[0])}
+                      "host": clean_str(params.get('host', [server])[0])
                   }
               elif net == 'httpupgrade':
                   config['streamSettings']['httpupgradeSettings'] = {
