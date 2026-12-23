@@ -300,9 +300,7 @@ jobs:
               enc = clean_str(params.get('encryption', ['none'])[0]).lower()
               config = {
                   "tag": f"out-{index}", "protocol": "vless",
-                  "settings": {
-                      "vnext": [{"address": server, "port": port, "users": [{"id": uuid, "encryption": enc if enc and enc != 'none' else "none"}]}]
-                  },
+                  "settings": {"address": server, "port": port, "id": uuid, "encryption": enc if enc and enc != 'none' else "none"},
                   "streamSettings": {"network": net_type}
               }
 
@@ -323,7 +321,7 @@ jobs:
               flow = clean_str(params.get('flow', [''])[0]).lower()
               if flow in ["xtls-rprx-vision", "xtls-rprx-vision-udp443"]:
                   if sec in ['tls', 'reality'] and net_type == 'tcp':
-                      config['settings']['vnext'][0]['users'][0]['flow'] = flow
+                      config['settings']['flow'] = flow
               valid_fps = {"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", ""}
 
               if sec == 'tls':
@@ -453,9 +451,7 @@ jobs:
 
               config = {
                   "tag": f"out-{index}", "protocol": "vmess",
-                  "settings": {
-                      "vnext": [{"address": server, "port": port, "users": [{"id": uuid, "alterId": aid, "security": scy}]}]
-                  },
+                  "settings": {"address": server, "port": port, "id": uuid, "alterId": aid, "security": scy},
                   "streamSettings": {"network": net}
               }
               valid_fps = {"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", ""}
@@ -574,7 +570,7 @@ jobs:
 
               config = {
                   "tag": f"out-{index}", "protocol": "shadowsocks",
-                  "settings": {"servers": [{"address": server, "port": port, "method": method, "password": clean_str(password)}]}
+                  "settings": {"address": server, "port": port, "method": method, "password": clean_str(password)}
               }
               return config, server, name
 
@@ -615,7 +611,7 @@ jobs:
 
               config = {
                   "tag": f"out-{index}", "protocol": "trojan",
-                  "settings": {"servers": [{"address": server, "port": port, "password": password}]},
+                  "settings": {"address": server, "port": port, "password": password},
                   "streamSettings": {"network": net}
               }
               valid_fps = {"chrome", "firefox", "safari", "ios", "android", "edge", "360", "qq", "random", "randomized", ""}
@@ -890,7 +886,7 @@ jobs:
                                   valid_rules.append({"inboundTag": [f"in-{len(valid_chunk)-1}"], "outboundTag": node['tag']})
                                   valid_ports.append(node_ports[k])
                               else:
-                                  elog(node['link'], f"Config test failed: {(st.stderr or st.stdout or '').strip()}")
+                                  elog(node['link'], f"Config test failed: {(st.stderr or st.stdout or '').strip()[-300:]}")
                           chunk, inbounds, outbounds, rules, node_ports = valid_chunk, valid_inbounds, valid_outbounds, valid_rules, valid_ports
                           continue
                       else:
@@ -902,7 +898,7 @@ jobs:
                           for idx_re, inb in enumerate(inbounds):
                               inb['tag'] = f"in-{idx_re}"
                               rules[idx_re]['inboundTag'] = [f"in-{idx_re}"]
-                          elog(bad_node['link'], f"Config test failed: {err_msg.strip()}")
+                          elog(bad_node['link'], f"Config test failed: {err_msg.strip()[-300:]}")
 
                   if not chunk:
                       continue
