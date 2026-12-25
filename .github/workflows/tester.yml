@@ -101,9 +101,10 @@ jobs:
 
       - name: Download Xray Core
         run: |
-          TAG=$(curl -s -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/XTLS/Xray-core/releases | python3 -c "import sys, json; print(json.load(sys.stdin)[0]['tag_name'])" 2>/dev/null || echo "v26.9.30")
-          [ -z "$TAG" ] && TAG="v26.9.30"
-          wget -O xray.zip "https://github.com/XTLS/Xray-core/releases/download/${TAG}/Xray-linux-64.zip" || wget -O xray.zip "https://github.com/XTLS/Xray-core/releases/download/v26.9.30/Xray-linux-64.zip"
+          TAG=$(curl -fsSL --retry 3 --retry-delay 3 -H "Authorization: Bearer ${{ secrets.GITHUB_TOKEN }}" https://api.github.com/repos/XTLS/Xray-core/releases | python3 -c "import sys, json; print(json.load(sys.stdin)[0]['tag_name'])" 2>/dev/null || echo "v26.12.22")
+          [ -z "$TAG" ] && TAG="v26.12.22"
+          curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 120 -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/${TAG}/Xray-linux-64.zip" || \
+            curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 120 -o xray.zip "https://github.com/XTLS/Xray-core/releases/download/v26.12.22/Xray-linux-64.zip"
           unzip xray.zip xray
           chmod +x xray
 
@@ -973,8 +974,33 @@ jobs:
       - name: Download GeoLite2 Country Database
         run: |
           OUTPUT_FILE="utils/GeoLite2-Country.mmdb"
-          DB_URL="https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb"
-          wget --tries=3 --timeout=15 -O "$OUTPUT_FILE" "$DB_URL" || exit 1
+          TMP_FILE="${OUTPUT_FILE}.tmp"
+          URLS=(
+            "https://github.com/P3TERX/GeoLite.mmdb/raw/download/GeoLite2-Country.mmdb"
+            "https://cdn.jsdelivr.net/gh/P3TERX/GeoLite.mmdb@download/GeoLite2-Country.mmdb"
+            "https://github.com/Loyalsoldier/geoip/releases/latest/download/Country.mmdb"
+          )
+          ok=0
+          for url in "${URLS[@]}"; do
+            echo "Downloading GeoLite2 from $url ..."
+            if curl -fsSL --retry 4 --retry-delay 5 --retry-all-errors --connect-timeout 15 --max-time 60 -o "$TMP_FILE" "$url"; then
+              size=$(stat -c%s "$TMP_FILE" 2>/dev/null || echo 0)
+              if [ "$size" -ge 1000000 ]; then
+                mv -f "$TMP_FILE" "$OUTPUT_FILE"
+                echo "Downloaded GeoLite2 successfully ($size bytes)."
+                ok=1
+                break
+              fi
+              echo "Downloaded file too small ($size bytes), trying next mirror..."
+            else
+              echo "Download failed from $url, trying next mirror..."
+            fi
+            rm -f "$TMP_FILE"
+          done
+          if [ "$ok" -ne 1 ]; then
+            echo "ERROR: Failed to download GeoLite2 database from all mirrors."
+            exit 1
+          fi
 
       - name: Download all processed chunks
         uses: actions/download-artifact@v4
